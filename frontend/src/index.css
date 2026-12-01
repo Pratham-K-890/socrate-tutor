@@ -1,0 +1,28 @@
+@import url('https://fonts.googleapis.com/css2?family=Public+Sans:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap');
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+body { @apply bg-cream text-ink font-sans; font-size: 17px; margin: 0; }
+
+@layer components {
+  .card { @apply bg-white border border-rule rounded-2xl p-4; }
+  .btn { @apply rounded-xl px-5 py-3 font-semibold transition disabled:opacity-50 disabled:cursor-not-allowed; }
+  .btn-dark { @apply btn bg-ink text-white hover:bg-black; }
+  .btn-blue { @apply btn bg-accent text-white hover:bg-blue-800; }
+  .btn-outline { @apply btn bg-white border border-ink text-ink hover:bg-cream; }
+  .muted { @apply text-ink/60; }
+}
+
+.grid-paper {
+  position: relative;
+  background-color: #fff;
+  background-image:
+    linear-gradient(#e8ecf6 1px, transparent 1px),
+    linear-gradient(90deg, #e8ecf6 1px, transparent 1px);
+  background-size: 24px 24px;
+}
+.grid-paper::after {
+  content: ''; position: absolute; top: 0; bottom: 0; right: 36px;
+  width: 1px; background: #e5524b;
+}
