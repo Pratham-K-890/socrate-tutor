@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Excalidraw } from '@excalidraw/excalidraw';
 import '@excalidraw/excalidraw/index.css';
-import { Tex, toTex } from './Math';
+import { Rich } from './Math';
 import TeacherPanel from './TeacherPanel';
 import { getBoardPayload } from '../boardPayload';
 import { STUCK_OVERRIDE } from '../config';
@@ -53,7 +53,8 @@ export default function Problem({ problem, problems, index, total, sessionId, pr
       changed();
     }
   };
-  useEffect(() => chatEnd.current?.scrollIntoView({ behavior: 'smooth' }), [msgs]);
+  // braces matter: newer browsers return a Promise from scrollIntoView, and React treats a return value as cleanup
+  useEffect(() => { chatEnd.current?.scrollIntoView({ behavior: 'smooth' }); }, [msgs]);
 
   // ---- time spent ----
   const flushTime = () => {
@@ -127,7 +128,7 @@ export default function Problem({ problem, problems, index, total, sessionId, pr
   function baseBody(trigger, payload) {
     return {
       session_id: sessionId, problem_id: problem.id, problem_text: problem.text, topic: problem.topic,
-      difficulty: problem.difficulty, step_id: steps.current.length, trigger,
+      difficulty: problem.difficulty, step_id: String(steps.current.length), trigger,
       board_text: payload.board_text,
       ...(payload.board_image_b64 ? { board_image_b64: payload.board_image_b64 } : {}),
       previous_steps: steps.current,
@@ -192,7 +193,7 @@ export default function Problem({ problem, problems, index, total, sessionId, pr
         <div className="card grid-paper pr-12">
           <p className="text-sm font-semibold tracking-widest muted">PROBLEM {index + 1} OF {total}</p>
           <p className="text-sm mt-1">{TOPIC[problem.topic]} · <span className="capitalize">{problem.difficulty}</span></p>
-          <p className="text-2xl mt-3"><Tex>{toTex(problem.text)}</Tex></p>
+          <p className="text-xl mt-3 break-words"><Rich math>{problem.text}</Rich></p>
         </div>
         <button className="btn-outline" disabled={busy} onClick={() => hintRef.current('manual')}>Hint</button>
         <button className="btn-dark" disabled={busy || solved} onClick={checkStep}>Check my step</button>
@@ -219,7 +220,7 @@ export default function Problem({ problem, problems, index, total, sessionId, pr
             <div key={i} className={m.role === 'student' ? 'text-right' : ''}>
               <div className={`inline-block max-w-[90%] rounded-2xl px-4 py-2 text-left ${
                 m.role === 'student' ? 'bg-ink text-white font-mono text-sm' : m.error ? 'bg-red-50 text-margin' : 'bg-cream'}`}>
-                {m.content}
+                <Rich>{m.content}</Rich>
               </div>
               {m.level !== undefined && (
                 <span className="ml-2 align-middle text-xs font-mono bg-accent text-white rounded-full px-2 py-0.5">L{m.level}</span>

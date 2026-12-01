@@ -7,6 +7,9 @@ import History from './components/History';
 import { load, save, blank, wipe } from './storage';
 import { clearSession } from './historyStore';
 
+// the backend has no primer for 'other'
+const stageFor = (p, seen) => (p.topic === 'other' || seen.includes(p.topic) ? 'problem' : 'primer');
+
 export default function App() {
   const [stage, setStage] = useState('upload');   // upload -> primer -> problem -> summary
   const [problems, setProblems] = useState([]);
@@ -24,14 +27,14 @@ export default function App() {
   function start(ps) {
     clearSession(sid);                            // new homework = fresh session + new anonymous id
     setProgress(blank());
-    setProblems(ps); setIdx(0); setSeen([]); setStage('primer');
+    setProblems(ps); setIdx(0); setSeen([]); setStage(stageFor(ps[0], []));
   }
   function primerDone() { setSeen((s) => [...s, cur.topic]); setStage('problem'); }
   function next() {
     const n = idx + 1;
     if (n >= problems.length) return setStage('summary');
     setIdx(n);
-    setStage(seen.includes(problems[n].topic) ? 'problem' : 'primer');
+    setStage(stageFor(problems[n], seen));
   }
   function openFromHistory(i) { setIdx(i); setStage('problem'); setHistOpen(false); }
 

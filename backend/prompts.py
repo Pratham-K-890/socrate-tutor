@@ -119,7 +119,7 @@ Rules:
 - Do NOT solve anything and do NOT include answers or hints.
 - One entry per question, in page order, ids p1, p2, ... (max 15).
 - "text": the question as plain text. Write equations in sympy-friendly form:
-  "5*x - 7 = 2*x + 8", "x**2 - 5*x + 6 = 0", "a_n", explicit * for multiplication.
+  "5*x - 7 = 2*x + 8", "x^2 - 5*x + 6 = 0", "a_n", explicit * for multiplication.
   Keep word problems as a sentence, with their equations in that form.
 - "topic": linear_equations | quadratic_equations | arithmetic_progression | other
 - "difficulty": easy | medium | hard

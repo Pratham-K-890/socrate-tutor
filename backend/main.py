@@ -27,7 +27,7 @@ from pydantic import BaseModel, Field, field_validator, model_validator  # noqa:
 import hint_logic  # noqa: E402
 import prompts  # noqa: E402
 from guard import check_level4_example, is_leak, safe_reply  # noqa: E402  (Builder 3)
-from llm import LLMError, callLLM  # noqa: E402
+from llm import LLMError, LLMQuotaError, callLLM  # noqa: E402
 from verifier import check_step, solve_hidden  # noqa: E402  (Builder 3)
 from verifier_routes import router as verifier_router  # noqa: E402  (Builder 3)
 
@@ -198,6 +198,8 @@ def extract(req: ExtractIn) -> ExtractOut:
                       ["Extract the homework problems from the attached file."],
                       json=True, image_b64=req.image_b64, mime_type=req.mime_type,
                       use_cache=True, vision_required=True)
+    except LLMQuotaError:
+        raise HTTPException(429, "Gemini usage limit reached. Please try again later.")
     except LLMError:
         raise HTTPException(503, "Could not read the homework right now. Please try again.")
 
@@ -212,7 +214,7 @@ def extract(req: ExtractIn) -> ExtractOut:
             pid = f"p{i + 1}"
         seen.add(pid)
         try:
-            problems.append(Problem.model_validate({**item, "id": pid, "text": str(item["text"]).strip()}))
+            problems.append(Problem.model_validate({**item, "id": pid, "text": str(item["text"]).strip().replace("**", "^")}))
         except Exception:  # noqa: BLE001  skip one bad item, keep the rest
             log.warning("dropped malformed problem #%d", i + 1)
 

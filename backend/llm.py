@@ -50,6 +50,10 @@ class LLMError(RuntimeError):
     """All providers failed (or returned unusable output)."""
 
 
+class LLMQuotaError(LLMError):
+    """The provider this call needs is out of quota (HTTP 429)."""
+
+
 # ---------------------------------------------------------------- providers
 _gemini_client = None
 
@@ -150,17 +154,21 @@ def _attempt(fn: Callable[[], str], name: str) -> str:
 def _complete(system: str, user_text: str, json_mode: bool, image_b64: str | None,
               mime_type: str, vision_required: bool) -> tuple[str, str]:
     """-> (raw_text, provider). Raises LLMError if every provider fails."""
+    gemini_code = None
     if os.getenv("GEMINI_API_KEY") and os.getenv("LLM_DISABLE_GEMINI") != "1":
         try:
             return _attempt(lambda: _gemini_complete(
                 system, user_text, json_mode, image_b64, mime_type), "gemini"), "gemini"
         except Exception as e:  # noqa: BLE001
+            gemini_code = _status_code(e)
             log.warning("gemini failed (%s %s) -> fallback",
-                        type(e).__name__, _status_code(e))
+                        type(e).__name__, gemini_code)
     else:
         log.info("gemini not configured/disabled -> groq")
 
     if image_b64 and vision_required:
+        if gemini_code == 429:
+            raise LLMQuotaError("vision provider is out of quota")
         raise LLMError("vision provider unavailable and this call needs the image")
     if image_b64:
         user_text += IMAGE_UNAVAILABLE_NOTE

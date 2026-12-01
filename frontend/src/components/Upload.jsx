@@ -22,7 +22,11 @@ export default function Upload({ onProblems }) {
       const { problems } = await api.extract({ image_b64, mime_type: file.type });
       if (!problems?.length) throw new Error('none');
       onProblems(problems);
-    } catch { setErr('Tutor is busy, try again.'); }
+    } catch (e) {
+      setErr(e.message === 'HTTP 429' ? 'Reading limit reached for now. Please try again later.'
+        : e.message === 'none' ? 'No maths problems found in this file. Try a clearer photo of your homework.'
+        : 'Tutor is busy, try again.');
+    }
     finally { setBusy(false); }
   }
 
