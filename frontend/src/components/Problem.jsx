@@ -21,6 +21,7 @@ export default function Problem({ problem, problems, index, total, sessionId, pr
   const [excal, setExcal] = useState(null);
   const [msgs, setMsgs] = useState(() => (saved?.chat?.length ? saved.chat.map(toUi) : [WELCOME]));
   const [busy, setBusy] = useState(false);
+  const [offerHint, setOfferHint] = useState(false);
   const [solved, setSolved] = useState(!!saved?.stats?.solved);
   const [lastRead, setLastRead] = useState(() => {
     const e = saved?.events?.[saved.events.length - 1];
@@ -54,7 +55,7 @@ export default function Problem({ problem, problems, index, total, sessionId, pr
     }
   };
   // braces matter: newer browsers return a Promise from scrollIntoView, and React treats a return value as cleanup
-  useEffect(() => { chatEnd.current?.scrollIntoView({ behavior: 'smooth' }); }, [msgs]);
+  useEffect(() => { chatEnd.current?.scrollIntoView({ behavior: 'smooth' }); }, [msgs, offerHint]);
 
   // ---- time spent ----
   const flushTime = () => {
@@ -100,8 +101,9 @@ export default function Problem({ problem, problems, index, total, sessionId, pr
   const stuckMs = (STUCK_OVERRIDE ?? problem.stuck_seconds) * 1000;
   const resetTimer = useCallback(() => {
     clearTimeout(timer.current);
+    setOfferHint(false);
     if (solved) return;
-    timer.current = setTimeout(() => hintRef.current?.('stuck'), stuckMs);
+    timer.current = setTimeout(() => setOfferHint(true), stuckMs);   // only ask; never hint by itself
   }, [stuckMs, solved]);
   useEffect(() => { resetTimer(); return () => clearTimeout(timer.current); }, [resetTimer]);
 
@@ -150,8 +152,7 @@ export default function Problem({ problem, problems, index, total, sessionId, pr
   }
 
   hintRef.current = (trigger) => run(async () => {
-    if (trigger === 'stuck') add({ role: 'tutor', content: 'Still thinking? No rush, here is a small nudge.' });
-    else add({ role: 'student', content: 'Hint please' });
+    add({ role: 'student', content: 'Hint please' });
     usedHint.current = true;
     onHint(problem.topic);
     store.patchStats(sessionId, problem, (s) => { s.hints_used += 1; });
@@ -227,6 +228,17 @@ export default function Problem({ problem, problems, index, total, sessionId, pr
               )}
             </div>
           ))}
+          {offerHint && !busy && !solved && (
+            <div>
+              <div className="inline-block max-w-[90%] rounded-2xl px-4 py-2 bg-cream">
+                <p>Do you want a hint?</p>
+                <div className="flex gap-2 mt-2">
+                  <button className="btn-dark" onClick={() => hintRef.current('stuck')}>Yes</button>
+                  <button className="btn-outline" onClick={resetTimer}>No</button>
+                </div>
+              </div>
+            </div>
+          )}
           {busy && <p className="muted text-sm">Tutor is thinking…</p>}
           <div ref={chatEnd} />
         </div>
