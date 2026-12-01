@@ -1,4 +1,4 @@
-# Socratic Maths Tutor (Class 10)
+# Socratic Maths Tutor 
 
 An AI maths tutor that **guides students with hints and never gives away the final answer**.
 Built for NLP Hackathon problem **PS-10: "Socratic tutor that does not give away the answer"**
