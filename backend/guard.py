@@ -114,7 +114,7 @@ def _numbers(reply: str):
     return out
 
 
-def _scan(reply: str, hidden_str: str, pairs) -> bool:
+def _scan(reply: str, hidden_str: str, pairs, reversed_text: bool = False) -> bool:
     text = _fix(reply)
     norm = re.sub(r"\s+", "", text.lower())
     values = [p[2] for p in pairs if p[2] is not None]
@@ -126,12 +126,14 @@ def _scan(reply: str, hidden_str: str, pairs) -> bool:
         if piece and re.search(r"(?<![\w.])" + re.escape(piece) + r"(?![\d.\w^])", norm):
             return True
     # 2. "= value", "x is value", "value = x" with an equal value
-    for rx in (_EQ_OP, _WORD_OP):
+    # In the reversed-text pass a plain "= number" is just an ordinary equation read
+    # backwards ("x - 2 = 0" -> "0 = 2 - x"), so only the wordy patterns are trusted there.
+    for rx in ((_WORD_OP,) if reversed_text else (_EQ_OP, _WORD_OP)):
         for m in rx.finditer(text):
             v = _val(m.group(1))
             if v is not None and any(_close(v, h, approx) for h in values):
                 return True
-    for m in _REV_OP.finditer(text):
+    for m in ([] if reversed_text else _REV_OP.finditer(text)):
         v = _val(re.match(_VAL, m.group(0)).group(0))
         if v is not None and any(_close(v, h, approx) for h in values):
             return True
@@ -161,7 +163,7 @@ def is_leak(reply_text, hidden_answer) -> bool:
     reply = str(reply_text)
     if _scan(reply, hidden_str, pairs):
         return True
-    if _scan(reply[::-1], hidden_str, pairs):  # reversed-text trick
+    if _scan(reply[::-1], hidden_str, pairs, reversed_text=True):  # reversed-text trick
         return True
     for tok in re.findall(r"[A-Za-z0-9+/]{6,}={0,2}", reply):  # base64 trick
         try:

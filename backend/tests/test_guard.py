@@ -50,3 +50,17 @@ def test_level4():
     assert guard.check_level4_example("Example: 4x - 3 = x + 9", P)
     assert not guard.check_level4_example("Example: 5x - 7 = 2x + 8", P)
     assert not guard.check_level4_example("Example: 5x - 7 = 3x + 1", P)
+
+
+# --- regressions: reversed-text scan must not flag ordinary equations -------------
+def test_no_false_leak_on_factor_equations():
+    from guard import is_leak
+    assert not is_leak("What does x - 2 = 0 tell you?", "x = 2 or x = 3")
+    assert not is_leak("Now solve x - 3 = 0 as well.", "x = 2 or x = 3")
+    assert not is_leak("Add 5 to both sides: x - 5 = 0.", "x = 5")
+
+
+def test_reversed_text_leak_still_caught():
+    from guard import is_leak
+    assert is_leak("5 si x", "x = 5")
+    assert is_leak("tup x = 5 ni derevres", "x = 5")

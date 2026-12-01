@@ -50,6 +50,9 @@ def _unicode_fix(text) -> str:
     t = re.sub(r"\^\{([^}]*)\}", r"^(\1)", t)
     t = re.sub(r"\\frac\{([^}]*)\}\{([^}]*)\}", r"((\1)/(\2))", t)
     t = t.replace("==", "=")
+    # AP notation: a10, a_{10}, S_{10}, t10 -> a_10 (one symbol, matches the solver's own form)
+    t = re.sub(r"(?<![A-Za-z0-9_])([aAsStT])_?\{(\d+)\}", r"\1_\2", t)
+    t = re.sub(r"(?<![A-Za-z0-9_])([aAsStT])(\d+)(?![\w(])", r"\1_\2", t)
     t = t.replace("$", "")
     # "sqrt 5" / "sqrt5" -> "sqrt(5)"
     t = re.sub(r"sqrt\s*(\d+(?:\.\d+)?)", r"sqrt(\1)", t)
@@ -247,6 +250,14 @@ def _classify(prev_eq, cur_eq, prev_set, cur_set, var):
     # a) all solutions have the opposite sign
     if len(prev_set) == len(cur_set) and _same_sets(frozenset(-v for v in prev_set), cur_set):
         return "sign_error"
+    # a2) same roots up to sign, e.g. {2, 3} -> {2, -3} from (x - 2)(x + 3) = 0
+    if len(prev_set) == len(cur_set) and len(prev_set) > 1:
+        try:
+            if sorted(abs(complex(v)) for v in prev_set) == sorted(abs(complex(v)) for v in cur_set) \
+                    and all(v.is_real for v in list(prev_set) + list(cur_set)):
+                return "sign_error"
+        except Exception:
+            pass
     # b) student kept only some of the roots
     if len(cur_set) < len(prev_set) and all(any(_num_close(c, p) for p in prev_set) for c in cur_set):
         return "dropped_term"
@@ -255,6 +266,12 @@ def _classify(prev_eq, cur_eq, prev_set, cur_set, var):
     for i, t in enumerate(terms):
         flipped = sp.Add(*terms) - 2 * t
         if _same_sets(_solution_set(sp.Eq(flipped, 0, evaluate=False), var), cur_set):
+            return "sign_error"
+    # c2) two terms changed sign, e.g. BOTH terms moved across "=" without flipping
+    from itertools import combinations
+    for t1, t2 in combinations(terms, 2):
+        flipped2 = sp.Add(*terms) - 2 * t1 - 2 * t2
+        if _same_sets(_solution_set(sp.Eq(flipped2, 0, evaluate=False), var), cur_set):
             return "sign_error"
     for i, t in enumerate(terms):
         dropped = sp.Add(*terms) - t

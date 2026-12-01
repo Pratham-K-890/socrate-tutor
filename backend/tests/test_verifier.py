@@ -172,3 +172,31 @@ def test_unsolvable_returns_empty(monkeypatch):
     mod.callLLM = boom
     monkeypatch.setitem(sys.modules, "llm", mod)
     assert solve_hidden("Why is the sky blue?", problem_id="none-1") == {"final_answer": "", "steps": []}
+
+
+# --- regressions: sign slips from moving terms must be labelled sign_error ---------
+import pytest
+from verifier import check_step as _cs
+
+
+@pytest.mark.parametrize("prev,cur", [
+    ("5x - 7 = 2x + 8", "5x - 2x = 8 - 7"),            # one term not flipped
+    ("5x - 7 = 2x + 8", "5x + 2x = 8 + 7"),
+    ("3x + 12 = 2x + 19", "3x + 2x = 19 + 12"),         # BOTH terms not flipped
+    ("2x - 3 = -x + 9", "2x - x = 9 + 3"),
+    ("x^2 - 5x + 6 = 0", "(x - 2)(x + 3) = 0"),        # one factor's sign wrong
+    ("-9x = -45", "x = -5"),                            # forgot the sign when dividing by a negative
+])
+def test_sign_slips_are_labelled_sign_error(prev, cur):
+    r = _cs(prev, cur)
+    assert r["equivalent"] is False and r["error_type"] == "sign_error"
+
+
+@pytest.mark.parametrize("prev,cur", [
+    ("-9x + 6 = -39", "-9x = -39 - 6"),
+    ("5x - 7 = 2x + 8", "5x - 2x = 8 + 7"),
+    ("5x - 7 = 2x + 8", "5x - 7 - 2x = 8"),
+    ("-x = 4", "x = -4"),
+])
+def test_correct_sign_changes_stay_correct(prev, cur):
+    assert _cs(prev, cur)["equivalent"] is True

@@ -1,4 +1,5 @@
-"""main.py - FastAPI app: /health, /api/extract, /api/primer, /api/hint (Builder 2).
+"""main.py - FastAPI app: /health, /api/extract, /api/primer, /api/hint, /api/chat,
+/api/verify_solution, /api/transcribe (Builder 2).
 
 Run:  uvicorn main:app --reload --port 8000     (from backend/)
 
@@ -11,7 +12,6 @@ from __future__ import annotations
 import hashlib
 import logging
 import os
-import re
 from pathlib import Path
 from typing import Any, Literal, Optional
 
@@ -26,10 +26,13 @@ from pydantic import BaseModel, Field, field_validator, model_validator  # noqa:
 
 import hint_logic  # noqa: E402
 import prompts  # noqa: E402
-from guard import check_level4_example, is_leak, safe_reply  # noqa: E402  (Builder 3)
+from guard import FALLBACK, check_level4_example, is_leak, safe_reply  # noqa: E402  (Builder 3)
 from llm import LLMError, LLMQuotaError, callLLM  # noqa: E402
 from verifier import check_step, solve_hidden  # noqa: E402  (Builder 3)
 from verifier_routes import router as verifier_router  # noqa: E402  (Builder 3)
+from work_analysis import (  # noqa: E402
+    analyze_work, newest_for_hint, report_text, verdict_of,
+)
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(levelname)s %(message)s")
 log = logging.getLogger("tutor.main")
@@ -53,9 +56,6 @@ STUCK_SECONDS = {"easy": 120, "medium": 240, "hard": 360}
 IMAGE_TRIGGERS = {"manual", "stuck"}   # save Gemini quota: no board image on step_submitted
 MAX_IMAGE_B64 = 8_000_000
 VALID_STATUS = {"correct", "incorrect", "unclear", "none"}
-# verifier error_type values meaning "could not read the step" -> step_status "unclear", never a mistake.
-# (sign_error / arithmetic_error / dropped_term / unrelated all count as "incorrect")
-UNREADABLE = {"not_parsable", "unparseable", "parse_error", "unreadable"}
 
 
 # =========================================================================
@@ -130,6 +130,15 @@ class HintIn(BaseModel):
     debug_force_level: Optional[int] = Field(default=None, ge=0, le=4)
 
 
+class WorkOut(BaseModel):
+    """What the whole work box amounts to. Counts and line numbers only, never answer values."""
+    complete: Optional[bool] = None          # True = all solutions found and stated
+    final_reached: bool = False
+    missing: Optional[int] = None            # solutions still to find (when decidable)
+    first_error_line: Optional[int] = None   # 1-based line in the box
+    accepted_lines: list[str] = Field(default_factory=list)
+
+
 class HintOut(BaseModel):
     hint: str
     hint_level: int
@@ -137,6 +146,7 @@ class HintOut(BaseModel):
     step_status: Literal["correct", "incorrect", "unclear", "none"]
     step_id: str                                         # echoed back so the frontend can log events
     trigger: Literal["manual", "stuck", "step_submitted"]  # echoed back
+    work: Optional[WorkOut] = None
 
 
 # =========================================================================
@@ -253,57 +263,32 @@ def primer(topic: str = Query(...)) -> dict:
 # =========================================================================
 # /api/hint
 # =========================================================================
-def _norm(s: str) -> str:
-    return re.sub(r"\s+", "", s or "")
-
-
-def _newest_step(board_text: str, previous_steps: list[str], problem_text: str = "") -> Optional[str]:
-    """Last equation-looking line on the board, or None when there is no NEW work.
-
-    Not new: it repeats the last accepted step, or (with no accepted steps yet) it is
-    just the problem copied onto the board. Those must not be checked as a "correct"
-    step, or the hint state would reset and "stuck" would give level 0.
-    """
-    lines = [l.strip() for l in (board_text or "").splitlines() if l.strip()]
-    eq_lines = [l for l in lines if "=" in l]
-    cand = (eq_lines or lines or [None])[-1]
-    if cand is None:
-        return None
-    if previous_steps:
-        if _norm(cand) == _norm(previous_steps[-1]):
-            return None
-    elif _norm(cand) in _norm(problem_text):
-        return None
-    return cand
-
-
-def _run_check(prev: Optional[str], cur: Optional[str]) -> tuple[str, Optional[str], bool]:
-    """-> (status, error_type, final_answer_reached) from the verifier."""
-    if not prev or not cur:
-        return "none", None, False
+def _safe_analyze(problem_text: str, work_text: str, final) -> dict:
+    """analyze_work, but a verifier crash degrades to 'nothing checked' instead of a 500."""
     try:
-        res = check_step(prev, cur) or {}
+        return analyze_work(problem_text, work_text, final)
     except Exception as e:  # noqa: BLE001
-        log.warning("check_step failed (%s)", type(e).__name__)
-        return "unclear", None, False
-    et, eq = res.get("error_type"), res.get("equivalent")
-    if eq is True:
-        return "correct", None, bool(res.get("final_answer_reached"))
-    if eq is False and et not in UNREADABLE:
-        return "incorrect", et, False
-    return "unclear", et, False
+        log.warning("analyze_work failed (%s)", type(e).__name__)
+        return {"lines": [], "first_error": None, "error_type": None, "accepted_lines": [],
+                "final_reached": False, "complete": None, "missing": None}
+
+
+def _work_out(an: dict) -> WorkOut:
+    fe = an["first_error"]
+    return WorkOut(complete=an["complete"], final_reached=an["final_reached"], missing=an["missing"],
+                   first_error_line=None if fe is None else fe + 1, accepted_lines=an["accepted_lines"])
 
 
 def _sympy_text(status: str, et: Optional[str], final: bool) -> str:
     if status == "correct":
-        return ("The latest step is CORRECT."
+        return ("The student's work so far is CORRECT."
                 + (" The student appears to have reached the final answer." if final else ""))
     if status == "incorrect":
-        return (f"The latest step is INCORRECT (error type: {et or 'unknown'}). "
+        return (f"The work contains an INCORRECT line (error type: {et or 'unknown'}). "
                 "Do not write the corrected line.")
     if status == "unclear":
-        return "The checker could not read or verify the latest step."
-    return "There is no new step to check."
+        return "The checker could not read or verify the last line."
+    return "There is no new work to check."
 
 
 def _history_text(history: list[HistoryItem]) -> str:
@@ -321,12 +306,12 @@ def hint(req: HintIn) -> HintOut:
     answers = hidden_answers(hidden)               # list[str], for the prompt text only
     final = hidden.get("final_answer") or []       # raw value, exactly what the guard expects
 
-    # b. verifier on the newest step (first step is compared with the problem itself)
+    # b. verifier on the WHOLE work box: every line is chained against the one before it
     board_text = req.board_text[:2000]
     prev_steps = req.previous_steps[-12:]
-    newest = _newest_step(board_text, prev_steps, req.problem_text)
-    prev = prev_steps[-1] if prev_steps else (req.problem_text if "=" in req.problem_text else None)
-    status, error_type, final_reached = _run_check(prev, newest)
+    an = _safe_analyze(req.problem_text, board_text, final)
+    newest, status, error_type = newest_for_hint(an, prev_steps)
+    final_reached = an["final_reached"]
 
     # c. level
     level = hint_logic.decide_level(req.session_id, req.problem_id, req.step_id,
@@ -347,7 +332,7 @@ def hint(req: HintIn) -> HintOut:
         "hidden_answer": "; ".join(answers) or "(unknown - never state a final result)",
         "previous_steps": " | ".join(prev_steps) or "(none)",
         "board_text": board_text or "(empty)",
-        "sympy_result": _sympy_text(status, error_type, final_reached),
+        "sympy_result": _sympy_text(status, error_type, final_reached) + "\n" + report_text(an),
         "history": _history_text(req.history),
         "image_note": ("A screenshot of the whiteboard is attached; if it disagrees with "
                        "the typed board text, trust the image." if use_image
@@ -397,4 +382,214 @@ def hint(req: HintIn) -> HintOut:
         out_status = status
     log.info("hint: trigger=%s level=%d status=%s image=%s", req.trigger, level, out_status, use_image)
     return HintOut(hint=reply, hint_level=level, read_as=read_as, step_status=out_status,
-                   step_id=req.step_id, trigger=req.trigger)
+                   step_id=req.step_id, trigger=req.trigger, work=_work_out(an))
+
+# =========================================================================
+# /api/chat  - free chat: doubts, "is my working right?", concepts
+# =========================================================================
+CHAT_FALLBACK = ("I can't give the final answer, but I'm happy to help you get there. "
+                 "Which part feels confusing?")
+
+
+class ChatIn(BaseModel):
+    session_id: str = ""
+    problem_id: str
+    problem_text: str
+    topic: str = "other"
+    difficulty: str = "medium"
+    message: str = Field(min_length=1, max_length=1000)
+    board_text: str = ""                     # the selected work box (or the whole board)
+    history: list[HistoryItem] = Field(default_factory=list)
+
+
+class ChatOut(BaseModel):
+    reply: str
+
+
+@app.post("/api/chat", response_model=ChatOut)
+def chat(req: ChatIn) -> ChatOut:
+    hidden = get_hidden(req.problem_id, req.problem_text)
+    answers = hidden_answers(hidden)
+    final = hidden.get("final_answer") or []
+
+    board_text = req.board_text[:2000]
+    an = _safe_analyze(req.problem_text, board_text, final) if board_text.strip() else None
+    system = prompts.fill(prompts.CHAT_PROMPT, {
+        "problem_text": req.problem_text,
+        "topic": req.topic,
+        "difficulty": req.difficulty,
+        "hidden_answer": "; ".join(answers) or "(unknown - never state a final result)",
+        "board_text": board_text or "(empty)",
+        "work_report": report_text(an) if an else "(the board is empty)",
+        "history": _history_text(req.history),
+        "message": req.message.strip(),
+    })
+
+    def generate(extra: Optional[str] = None) -> str:
+        parts = ["Reply to the student's message now."]
+        if extra:
+            parts.append(extra)
+        out = callLLM(system, parts, json=True)
+        data = out if isinstance(out, dict) else {"reply": str(out)}
+        return str(data.get("reply", "")).strip()
+
+    try:
+        reply = safe_reply(generate, final)
+    except LLMQuotaError:
+        raise HTTPException(429, "Usage limit reached. Please try again later.")
+    except LLMError:
+        raise HTTPException(503, "The tutor is busy. Please try again.")
+    if not reply or reply == FALLBACK or is_leak(reply, final):
+        reply = CHAT_FALLBACK
+    log.info("chat: len=%d", len(reply))
+    return ChatOut(reply=reply)
+
+
+# =========================================================================
+# /api/verify_solution - "is my answer complete?"
+# =========================================================================
+class VerifyIn(BaseModel):
+    session_id: str = ""
+    problem_id: str
+    problem_text: str
+    topic: str = "other"
+    work_text: str                           # the whole work box
+
+
+class LineOut(BaseModel):
+    text: str
+    status: str
+
+
+class VerifyOut(BaseModel):
+    verdict: Literal["complete", "incomplete", "incorrect", "unclear"]
+    complete: Optional[bool] = None
+    feedback: str
+    lines: list[LineOut] = Field(default_factory=list)
+    first_error_line: Optional[int] = None
+    missing: Optional[int] = None
+    final_reached: bool = False
+    accepted_lines: list[str] = Field(default_factory=list)
+
+
+def _verify_text(verdict: str, an: dict, states_answer: bool) -> str:
+    """Deterministic feedback: also the fallback when the LLM is down or the guard rejects it."""
+    if verdict == "complete":
+        if an["complete"] is True:
+            return ("✅ Your solution is complete: every step follows from the one before, and you "
+                    "have stated the final answer. Nice work!")
+        return ("✅ The answer you wrote is right. I could only check the final answer for this "
+                "problem, so make sure every step of your working is shown.")
+    if verdict == "incomplete":
+        n = an.get("missing")
+        if n:
+            return (f"Your working so far is correct, but it is not complete yet: {n} more "
+                    f"solution{'s' if n > 1 else ''} still to find and write down. "
+                    "What do you think you haven't covered?")
+        return ("Your working so far is correct, but the final answer is not stated yet. "
+                "Finish the last step and write the answer clearly.")
+    if verdict == "incorrect":
+        n = (an["first_error"] or 0) + 1
+        return (f"Line {n} does not follow from the line before it. "
+                "Re-check what you did to get from one to the other.")
+    return ("I couldn't check this automatically. Make sure you have shown every step, "
+            "written the final answer clearly, and substituted it back to verify.")
+
+
+@app.post("/api/verify_solution", response_model=VerifyOut)
+def verify_solution(req: VerifyIn) -> VerifyOut:
+    hidden = get_hidden(req.problem_id, req.problem_text)
+    answers = hidden_answers(hidden)
+    final = hidden.get("final_answer") or []
+
+    work = req.work_text[:2000]
+    if not work.strip():
+        raise HTTPException(400, "work_text is empty")
+    an = _safe_analyze(req.problem_text, work, final)
+
+    states = False
+    if an["complete"] is None and final and an["lines"]:
+        # word problems the verifier cannot chain: does the last line state the answer?
+        tail = " ".join(l["text"] for l in an["lines"][-2:])
+        states = is_leak(tail, final)
+    verdict = verdict_of(an, states)
+    fallback = _verify_text(verdict, an, states)
+
+    feedback = fallback
+    if verdict in ("incomplete", "incorrect", "unclear"):       # "complete" needs no model
+        system = prompts.fill(prompts.VERIFY_PROMPT, {
+            "problem_text": req.problem_text,
+            "hidden_answer": "; ".join(answers) or "(unknown - never state a final result)",
+            "verdict": verdict.upper() + (f" ({an['missing']} solution(s) not yet found)" if an.get("missing") else ""),
+            "board_text": work,
+            "work_report": report_text(an),
+        })
+
+        def generate(extra: Optional[str] = None) -> str:
+            parts = ["Write the message to the student now."]
+            if extra:
+                parts.append(extra)
+            out = callLLM(system, parts, json=True)
+            data = out if isinstance(out, dict) else {"feedback": str(out)}
+            return str(data.get("feedback", "")).strip()
+
+        try:
+            reply = safe_reply(generate, final)
+            if reply and reply != FALLBACK and not is_leak(reply, final):
+                feedback = reply
+        except LLMError:
+            log.warning("verify: LLM unavailable -> deterministic feedback")
+
+    fe = an["first_error"]
+    log.info("verify: verdict=%s lines=%d", verdict, len(an["lines"]))
+    return VerifyOut(
+        verdict=verdict,
+        complete=True if verdict == "complete" else (False if verdict in ("incomplete", "incorrect") else None),
+        feedback=feedback,
+        lines=[LineOut(**l) for l in an["lines"]],
+        first_error_line=None if fe is None else fe + 1,
+        missing=an["missing"], final_reached=an["final_reached"] or states,
+        accepted_lines=an["accepted_lines"],
+    )
+
+
+# =========================================================================
+# /api/transcribe - handwriting (pen strokes exported as an image) -> typed text
+# =========================================================================
+class TranscribeIn(BaseModel):
+    image_b64: str
+    mime_type: str = "image/png"
+
+
+class TranscribeOut(BaseModel):
+    text: str
+    lines: list[str]
+    uncertain: bool = False
+
+
+@app.post("/api/transcribe", response_model=TranscribeOut)
+def transcribe(req: TranscribeIn) -> TranscribeOut:
+    if not req.mime_type.startswith("image/"):
+        raise HTTPException(400, "mime_type must be an image/* type")
+    if len(req.image_b64) > MAX_IMAGE_B64:
+        raise HTTPException(413, "image too large")
+    try:
+        raw = callLLM(prompts.TRANSCRIBE_PROMPT,
+                      ["Copy out the handwritten working in the attached image."],
+                      json=True, image_b64=req.image_b64, mime_type=req.mime_type,
+                      use_cache=True, vision_required=True)
+    except LLMQuotaError:
+        raise HTTPException(429, "Gemini usage limit reached. Please try again later.")
+    except LLMError:
+        raise HTTPException(503, "Could not read the handwriting right now. Please try again.")
+
+    items = raw.get("lines", []) if isinstance(raw, dict) else raw
+    lines = []
+    for it in items if isinstance(items, list) else []:
+        t = str(it).strip().replace("**", "^")[:200]
+        if t:
+            lines.append(t)
+    lines = lines[:30]
+    uncertain = bool(raw.get("uncertain")) if isinstance(raw, dict) else False
+    log.info("transcribe: %d lines", len(lines))
+    return TranscribeOut(text="\n".join(lines), lines=lines, uncertain=uncertain)

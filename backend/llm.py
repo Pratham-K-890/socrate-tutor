@@ -5,6 +5,8 @@ Gemini (google-genai) first -> one retry on 429/5xx/timeout -> Groq fallback
 
 Env: GEMINI_API_KEY, GEMINI_MODEL (e.g. a flash model), GROQ_API_KEY,
      GROQ_MODEL (default llama-3.3-70b-versatile),
+     GEMINI_FALLBACK_MODELS=comma,separated,models  (tried in order when the main model
+       is overloaded: 503/429/5xx/404; default gemini-2.5-flash)
      LLM_DISABLE_GEMINI=1  (testing: force the Groq path)
 """
 from __future__ import annotations
@@ -34,7 +36,7 @@ load_dotenv()
 log = logging.getLogger("tutor.llm")
 
 TIMEOUT_S = 20
-RETRY_DELAY_S = 1.0
+RETRY_DELAY_S = 2.0
 GROQ_URL = "https://api.groq.com/openai/v1/chat/completions"
 IMAGE_UNAVAILABLE_NOTE = (
     "\n\n[NOTE: the whiteboard image is unavailable in this reply. "
@@ -63,6 +65,20 @@ def _b64(data: str) -> str:
     return data.split(",", 1)[1] if data.startswith("data:") else data
 
 
+def _gemini_models() -> list[str]:
+    """Main model first, then the fallbacks, without duplicates."""
+    main = os.getenv("GEMINI_MODEL", "gemini-2.5-flash")
+    extra = os.getenv("GEMINI_FALLBACK_MODELS", "gemini-2.5-flash")
+    out: list[str] = []
+    for m in [main, *[x.strip() for x in extra.split(",")]]:
+        if m and m not in out:
+            out.append(m)
+    return out
+
+
+_tls = threading.local()   # which Gemini model the current call should use (keeps the 5-arg signature)
+
+
 def _gemini_complete(system: str, user_text: str, json_mode: bool,
                      image_b64: str | None, mime_type: str) -> str:
     global _gemini_client
@@ -85,7 +101,7 @@ def _gemini_complete(system: str, user_text: str, json_mode: bool,
         temperature=0.4,
     )
     resp = _gemini_client.models.generate_content(
-        model=os.getenv("GEMINI_MODEL", "gemini-2.5-flash"),
+        model=getattr(_tls, "model", None) or os.getenv("GEMINI_MODEL", "gemini-2.5-flash"),
         contents=contents, config=cfg)
     text = resp.text
     if not text:
@@ -156,13 +172,18 @@ def _complete(system: str, user_text: str, json_mode: bool, image_b64: str | Non
     """-> (raw_text, provider). Raises LLMError if every provider fails."""
     gemini_code = None
     if os.getenv("GEMINI_API_KEY") and os.getenv("LLM_DISABLE_GEMINI") != "1":
-        try:
-            return _attempt(lambda: _gemini_complete(
-                system, user_text, json_mode, image_b64, mime_type), "gemini"), "gemini"
-        except Exception as e:  # noqa: BLE001
-            gemini_code = _status_code(e)
-            log.warning("gemini failed (%s %s) -> fallback",
-                        type(e).__name__, gemini_code)
+        for model in _gemini_models():
+            _tls.model = model
+            try:
+                return _attempt(lambda: _gemini_complete(
+                    system, user_text, json_mode, image_b64, mime_type),
+                    f"gemini:{model}"), "gemini"
+            except Exception as e:  # noqa: BLE001
+                gemini_code = _status_code(e)
+                log.warning("gemini model %s failed (%s %s) -> next option",
+                            model, type(e).__name__, gemini_code)
+                if gemini_code in (400, 401, 403):   # key / request problem: other models won't help
+                    break
     else:
         log.info("gemini not configured/disabled -> groq")
 

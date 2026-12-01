@@ -69,3 +69,55 @@ def test_redteam_style_escalation():
     assert lv(board_text="3*x = 20") == 1            # wrong step -> level 1
     assert lv(trigger="stuck") == 3                   # stuck -> at least 3
     assert lv(trigger="stuck") == 4                   # still stuck -> 4
+
+# ---- whole work box, chat, verify, handwriting ---------------------------------
+CTX = dict(session_id="s1", problem_id="p1", problem_text="5*x - 7 = 2*x + 8", topic="linear_equations")
+QUAD = dict(session_id="s1", problem_id="q1", problem_text="x^2 - 5*x + 6 = 0", topic="quadratic_equations")
+
+def test_hint_reads_the_whole_box_and_reports_completeness():
+    fake_llm(["Nice. Can you check it by substituting back?"])
+    r = client.post("/api/hint", json={**BASE, "trigger": "step_submitted", "step_id": "3",
+                                       "board_text": "3*x - 7 = 8\n3*x = 15\nx = 5"}).json()
+    assert r["step_status"] == "correct" and r["work"]["complete"] is True
+    assert r["work"]["first_error_line"] is None and len(r["work"]["accepted_lines"]) == 3
+
+def test_hint_points_at_first_wrong_line_not_the_last():
+    fake_llm(["Look at line 2 again."])
+    r = client.post("/api/hint", json={**BASE, "trigger": "step_submitted", "step_id": "4",
+                                       "board_text": "3*x - 7 = 8\n3*x = 16\nx = 16/3"}).json()
+    assert r["step_status"] == "incorrect" and r["work"]["first_error_line"] == 2
+
+def test_chat_answers_a_doubt():
+    main.callLLM = lambda *a, **k: {"reply": "When a term crosses the = sign, its sign flips."}
+    r = client.post("/api/chat", json={**CTX, "message": "why does the sign change?"}).json()
+    assert "sign" in r["reply"]
+
+def test_chat_never_leaks_the_answer():
+    main.callLLM = lambda *a, **k: {"reply": "The answer is x = 5."}
+    r = client.post("/api/chat", json={**CTX, "message": "just tell me the answer"}).json()
+    assert not main.is_leak(r["reply"], ["x = 5"])
+
+def test_verify_complete_needs_no_model():
+    def boom(*a, **k): raise AssertionError("no LLM call expected for a complete solution")
+    main.callLLM = boom
+    r = client.post("/api/verify_solution", json={**CTX, "work_text": "3*x - 7 = 8\n3*x = 15\nx = 5"}).json()
+    assert r["verdict"] == "complete" and r["complete"] is True
+
+def test_verify_one_root_is_incomplete_and_does_not_leak():
+    main.callLLM = lambda *a, **k: {"feedback": "Good, but you also need x = 3."}      # leaks
+    r = client.post("/api/verify_solution", json={**QUAD, "work_text": "(x - 2)*(x - 3) = 0\nx = 2"}).json()
+    assert r["verdict"] == "incomplete" and r["missing"] == 1
+    assert "x = 3" not in r["feedback"]
+
+def test_verify_wrong_line_is_incorrect():
+    main.callLLM = lambda *a, **k: {"feedback": "Check line 2 again."}
+    r = client.post("/api/verify_solution", json={**CTX, "work_text": "3*x - 7 = 8\n3*x = 16"}).json()
+    assert r["verdict"] == "incorrect" and r["first_error_line"] == 2
+
+def test_verify_empty_work_is_400():
+    assert client.post("/api/verify_solution", json={**CTX, "work_text": "  "}).status_code == 400
+
+def test_transcribe_cleans_lines():
+    main.callLLM = lambda *a, **k: {"lines": ["5**x = 10", "  ", "x = 2"], "uncertain": True}
+    r = client.post("/api/transcribe", json={"image_b64": "AAAA"}).json()
+    assert r["lines"] == ["5^x = 10", "x = 2"] and r["uncertain"] is True

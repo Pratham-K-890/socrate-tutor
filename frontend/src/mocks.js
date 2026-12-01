@@ -47,6 +47,7 @@ export async function hint(body) {
     hint: body.trigger === 'step_submitted' ? 'Good effort. ' + text : text,
     hint_level: lvl,
     read_as: last,
+    work: { complete: /^\s*x\s*=\s*-?\d+(\.\d+)?\s*$/.test(last), final_reached: false, missing: null, first_error_line: null, accepted_lines: [] },
     step_status: !hasText ? 'none' : /x\s*=/.test(last) ? 'correct' : /\?/.test(last) ? 'incorrect' : 'unclear',
   };
 }
@@ -55,4 +56,29 @@ export async function checkStep({ current }) {
   await wait(300);
   const final = /^\s*x\s*=\s*-?\d+(\.\d+)?\s*$/.test(current);
   return { equivalent: current.includes('='), final_answer_reached: final, error_type: null };
+}
+
+export async function chat({ message }) {
+  await wait(500);
+  return { reply: /answer|solution/i.test(message)
+    ? 'I will not give the answer, but I will help you get there. What is the first thing you could do to both sides?'
+    : 'Good question. When a term moves across the = sign, its sign flips. Try it on one term.' };
+}
+
+export async function verifySolution({ work_text }) {
+  await wait(600);
+  const lines = work_text.split('\n').map((t) => t.trim()).filter(Boolean);
+  const done = /^x\s*=\s*-?\d+(\.\d+)?$/.test(lines[lines.length - 1] || '');
+  return {
+    verdict: done ? 'complete' : 'incomplete', complete: done,
+    feedback: done ? 'Your solution is complete: every step follows and the answer is stated.'
+                   : 'Your working so far is fine, but the final answer is not stated yet.',
+    lines: lines.map((text) => ({ text, status: 'correct' })),
+    first_error_line: null, missing: null, final_reached: done, accepted_lines: lines,
+  };
+}
+
+export async function transcribe() {
+  await wait(800);
+  return { text: '3*x - 7 = 8', lines: ['3*x - 7 = 8'], uncertain: false };
 }
