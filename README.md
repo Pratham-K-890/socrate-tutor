@@ -173,6 +173,3 @@ Use `--mock` for an offline run.
 - Session and hint state live in server memory and reset when the backend restarts.
 - History is stored per browser (`localStorage`), not in a database.
 
-## Team
-
-Built by Team ___ for the NLP Hackathon (PS-10). *(Add names and roles here.)*
