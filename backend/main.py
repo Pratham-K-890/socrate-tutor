@@ -41,12 +41,9 @@ app = FastAPI(title="Socratic Class 10 Maths Tutor")
 app.include_router(verifier_router)
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=[
-        "http://localhost:5173",
-        "http://127.0.0.1:5173",
-        "https://socrate-tutor.vercel.app",
-    ],
-    allow_origin_regex=r"https://socrate-tutor.*\.vercel\.app",   # Vercel preview deploys
+    allow_origins=["http://localhost:5173", "http://127.0.0.1:5173",
+                   "https://socrate-tutor.vercel.app"],
+    allow_origin_regex=r"https://socrate-tutor[a-z0-9-]*\.vercel\.app",   # Vercel preview deploys
     allow_methods=["*"],
     allow_headers=["*"],
 )
